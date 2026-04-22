@@ -1,0 +1,193 @@
+<!DOCTYPE html>
+<html lang="uk">
+<head>
+    <meta charset="UTF-8">
+    <title>TACTICAL_SYSTEM_V12_FINAL</title>
+    <script src="https://www.gstatic.com/firebasejs/8.10.1/firebase-app.js"></script>
+    <script src="https://www.gstatic.com/firebasejs/8.10.1/firebase-database.js"></script>
+    <script src="https://unpkg.com/maplibre-gl@latest/dist/maplibre-gl.js"></script>
+    <link href="https://unpkg.com/maplibre-gl@latest/dist/maplibre-gl.css" rel="stylesheet" />
+    <style>
+        :root { --main: #ff0044; --neon: #00f2ff; }
+        body { margin: 0; background: #000; font-family: 'Orbitron', sans-serif; overflow: hidden; color: var(--neon); }
+        #map { position: absolute; top: 0; bottom: 0; width: 100%; cursor: crosshair; }
+
+        /* Верхня панель з годинником */
+        .top-bar {
+            position: absolute; top: 0; left: 0; width: 100%; height: 40px;
+            background: rgba(0, 0, 0, 0.8); border-bottom: 1px solid rgba(255, 0, 68, 0.3);
+            z-index: 1000; display: flex; align-items: center; justify-content: center;
+            backdrop-filter: blur(5px);
+        }
+        #sys-time { font-size: 20px; font-weight: 900; color: #fff; letter-spacing: 2px; margin-right: 15px; }
+        #sys-date { font-size: 12px; color: var(--main); font-weight: bold; }
+
+        .watermark {
+            position: absolute; z-index: 50; color: rgba(255, 255, 255, 0.05); 
+            font-size: 20px; font-weight: bold; pointer-events: none; user-select: none;
+            text-transform: uppercase; white-space: nowrap;
+        }
+        .wm-1 { top: 15%; left: 10%; transform: rotate(-25deg); }
+        .wm-2 { bottom: 20%; right: 10%; transform: rotate(-25deg); }
+
+        /* Панель опущена вниз */
+        .panel {
+            position: absolute; top: 60px; left: 20px; z-index: 100;
+            background: rgba(10, 20, 30, 0.95); border: 1px solid var(--main);
+            border-radius: 12px; padding: 15px; width: 240px; transition: 0.3s;
+        }
+        .panel.minimized { width: 50px; min-width: 50px; height: 50px; overflow: hidden; padding: 10px; }
+        .panel.minimized .hide-content, .panel.minimized .target-counter { display: none; }
+
+        .toggle-btn { position: absolute; top: 5px; right: 5px; cursor: pointer; background: none; border: 1px solid var(--neon); color: var(--neon); font-size: 10px; border-radius: 3px; z-index: 101;}
+        
+        .target-counter { display: flex; justify-content: space-between; align-items: center; background: #111; padding: 8px 10px; border-radius: 6px; margin-bottom: 15px; font-size: 11px; color: #ccc; font-weight: bold; border: 1px solid #222; }
+        .badge { background: rgba(255, 0, 68, 0.1); color: var(--main); padding: 2px 10px; border-radius: 12px; border: 1px solid var(--main); font-size: 16px; font-weight: 900; }
+
+        .btn { width: 100%; padding: 10px; margin-top: 8px; cursor: pointer; border: none; border-radius: 5px; font-weight: bold; text-transform: uppercase; font-size: 10px; }
+        .btn-marker { background: #ffaa00; color: #000; }
+        .btn-marker.active { background: #00ff44; box-shadow: 0 0 15px #00ff44; }
+
+        input { width: 100%; padding: 10px; background: #111; border: 1px solid #333; color: #fff; border-radius: 5px; box-sizing: border-box; margin-bottom: 5px; }
+        
+        /* Маркер БПЛА з твого фото */
+        .uav-marker { width: 50px; height: 50px; display: flex; align-items: center; justify-content: center; }
+        .uav-img { width: 100%; height: 100%; filter: drop-shadow(0 0 5px rgba(255,0,0,0.5)); }
+        
+        .osint-label { font-size: 9px; opacity: 0.5; margin-top: 15px; display: block; text-align: center; }
+    </style>
+</head>
+<body>
+
+    <div class="top-bar">
+        <div id="sys-time">00:00:00</div>
+        <div id="sys-date">06.04.2026</div>
+    </div>
+
+    <div class="watermark wm-1">@poltavatrivoga2026</div>
+    <div class="watermark wm-2">@veselekamenskoe</div>
+
+<div class="panel" id="mainPanel">
+    <button class="toggle-btn" onclick="document.getElementById('mainPanel').classList.toggle('minimized')">M</button>
+    
+    <div class="target-counter">
+        <span>ЦІЛЕЙ (SHAHED):</span>
+        <span class="badge" id="cnt">00</span>
+    </div>
+    
+    <div class="hide-content">
+        <input type="text" id="citySearch" placeholder="ПОШУК МІСТА">
+        <button class="btn" style="background:var(--neon); color:#000;" onclick="findCity()">ЗНАЙТИ</button>
+        <button id="markerBtn" class="btn btn-marker" onclick="toggleMarkerMode()">🖌️ МАЛЮВАТИ ВЕКТОР</button>
+        <button class="btn" style="background:red; color:white;" onclick="clearAll()">ОЧИСТИТИ ВСЕ</button>
+        <div onclick="auth()" id="auth-status" style="font-size:8px; margin-top:10px; text-align:center; opacity:0.3; cursor:pointer;">[SECURE LOGIN]</div>
+    </div>
+</div>
+
+<div id="map"></div>
+
+<script>
+    function updateClock() {
+        const now = new Date();
+        document.getElementById('sys-time').innerText = now.toLocaleTimeString('uk-UA', { hour12: false });
+        document.getElementById('sys-date').innerText = now.toLocaleDateString('uk-UA');
+    }
+    setInterval(updateClock, 1000);
+    updateClock();
+
+    const firebaseConfig = { databaseURL: "https://shmap-8c0fa-default-rtdb.firebaseio.com" };
+    firebase.initializeApp(firebaseConfig);
+    const db = firebase.database();
+
+    let isAdmin = false, markerMode = false, lastUavId = null;
+    const markers = {}, lineIds = [];
+
+    const map = new maplibregl.Map({
+        container: 'map',
+        style: 'https://basemaps.cartocdn.com/gl/dark-matter-gl-style/style.json',
+        center: [34.55, 49.58], zoom: 7
+    });
+
+    function auth() { if(prompt("KEY:") === "5555") { isAdmin = true; document.getElementById('auth-status').innerText="[ADMIN ACTIVE]"; document.getElementById('auth-status').style.color="#00ff44"; } }
+
+    function getBrng(s, e) {
+        const y = Math.sin((e.lng - s.lng) * Math.PI / 180) * Math.cos(e.lat * Math.PI / 180);
+        const x = Math.cos(s.lat * Math.PI / 180) * Math.sin(e.lat * Math.PI / 180) - Math.sin(s.lat * Math.PI / 180) * Math.cos(e.lat * Math.PI / 180) * Math.cos((e.lng - s.lng) * Math.PI / 180);
+        return (Math.atan2(y, x) * 180 / Math.PI + 360) % 360;
+    }
+
+    db.ref('v26_mobile').on('value', snap => {
+        const data = snap.val() || {};
+        Object.keys(markers).forEach(id => { if(!data[id]) { markers[id].remove(); delete markers[id]; } });
+        for(let id in data) {
+            const t = data[id];
+            if(!markers[id]) {
+                const el = document.createElement('div');
+                el.className = 'uav-marker';
+                // Використовуємо SVG силует за твоїм прикладом
+                el.innerHTML = `
+                    <svg class="uav-img" viewBox="0 0 200 200" style="transform: rotate(${t.brng || 0}deg)">
+                        <path d="M100 20 L110 80 L180 160 L100 150 L20 160 L90 80 Z" fill="#888" stroke="#000" stroke-width="5"/>
+                        <rect x="95" y="155" width="10" height="20" fill="#333" />
+                    </svg>
+                `;
+                el.onclick = (ev) => { 
+                    ev.stopPropagation(); lastUavId = id; 
+                    if(isAdmin && !markerMode) { db.ref('v26_mobile/'+id).remove(); db.ref('vectors/'+id).remove(); }
+                };
+                markers[id] = new maplibregl.Marker({element: el}).setLngLat([t.lng, t.lat]).addTo(map);
+            } else {
+                markers[id].setLngLat([t.lng, t.lat]);
+                markers[id].getElement().querySelector('svg').style.transform = `rotate(${t.brng || 0}deg)`;
+            }
+        }
+        document.getElementById('cnt').innerText = Object.keys(data).length.toString().padStart(2, '0');
+    });
+
+    // Решта функцій (findCity, toggleMarkerMode, click, vectors) залишаються без змін
+    async function findCity() {
+        const val = document.getElementById('citySearch').value;
+        const r = await fetch(`https://nominatim.openstreetmap.org/search?format=json&q=${val}`);
+        const d = await r.json();
+        if(d[0]) map.flyTo({center: [parseFloat(d[0].lon), parseFloat(d[0].lat)], zoom: 9});
+    }
+    function toggleMarkerMode() {
+        markerMode = !markerMode;
+        document.getElementById('markerBtn').classList.toggle('active');
+        document.getElementById('markerBtn').innerText = markerMode ? "КЛІКНІТЬ НА ЦІЛЬ" : "🖌️ МАЛЮВАТИ ВЕКТОР";
+    }
+    map.on('click', e => {
+        if(!isAdmin) return;
+        if(markerMode && lastUavId) {
+            db.ref('v26_mobile/' + lastUavId).once('value', snap => {
+                const u = snap.val();
+                if(u) {
+                    const brng = getBrng({lat: u.lat, lng: u.lng}, {lat: e.lngLat.lat, lng: e.lngLat.lng});
+                    db.ref('vectors/' + lastUavId).set({ start: [u.lng, u.lat], end: [e.lngLat.lng, e.lngLat.lat] });
+                    db.ref('v26_mobile/' + lastUavId).update({ brng: brng });
+                }
+            });
+            markerMode = false;
+            document.getElementById('markerBtn').classList.remove('active');
+            document.getElementById('markerBtn').innerText = "🖌️ МАЛЮВАТИ ВЕКТОР";
+        } else {
+            const id = 'u-' + Date.now();
+            lastUavId = id;
+            db.ref('v26_mobile/' + id).set({ lat: e.lngLat.lat, lng: e.lngLat.lng, brng: 0 });
+        }
+    });
+    db.ref('vectors').on('value', snap => {
+        const data = snap.val() || {};
+        lineIds.forEach(id => { if(map.getLayer(id)) map.removeLayer(id); if(map.getSource(id)) map.removeSource(id); });
+        lineIds.length = 0;
+        for(let id in data) {
+            const lId = 'line-' + id;
+            map.addSource(lId, { 'type': 'geojson', 'data': { 'type': 'Feature', 'geometry': { 'type': 'LineString', 'coordinates': [data[id].start, data[id].end] } } });
+            map.addLayer({ 'id': lId, 'type': 'line', 'source': lId, 'paint': { 'line-color': '#ff0044', 'line-width': 2, 'line-dasharray': [2, 1] } });
+            lineIds.push(lId);
+        }
+    });
+    function clearAll() { if(isAdmin) { db.ref('v26_mobile').remove(); db.ref('vectors').remove(); } }
+</script>
+</body>
+</html>
